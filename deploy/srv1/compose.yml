@@ -1,0 +1,21 @@
+name: rssf-front
+
+services:
+  rssf-front:
+    build:
+      context: ../..
+    image: rssf-front:local
+    container_name: rssf-front
+    restart: unless-stopped
+    networks:
+      - uemaia-edge
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  uemaia-edge:
+    external: true
+    name: uemaia-edge
