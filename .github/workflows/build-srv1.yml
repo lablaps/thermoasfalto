@@ -1,0 +1,97 @@
+name: build srv1 (front RSSF)
+
+# Build e deploy do front estático no srv1: o job roda no runner self-hosted
+# do srv2 (grupo devops-only), buida a imagem lá, envia ao srv1 pela
+# WireGuard e sobe o compose. Nada de build no host srv1.
+# O DNS (rssf.lapslab.com.br) continua na Vercel ate o cutover do runbook
+# docs/runbooks/LAPS-SRV1.md no repo devops. A API nao muda (rssf-api).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "vite.config.js"
+      - "Dockerfile"
+      - "nginx.conf"
+      - "deploy/srv1/**"
+      - ".github/workflows/build-srv1.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-srv1-rssf-front
+  cancel-in-progress: false
+
+jobs:
+  build-deploy:
+    runs-on: [self-hosted, infra]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: chave ssh do srv1
+        env:
+          SRV1_SSH_KEY: ${{ secrets.SRV1_SSH_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$SRV1_SSH_KEY" > "$RUNNER_TEMP/k"
+          chmod 600 "$RUNNER_TEMP/k"
+
+      - name: build da imagem
+        run: |
+          SHORT=$(git rev-parse --short HEAD)
+          echo "SHORT=$SHORT" >> "$GITHUB_ENV"
+          docker build -t rssf-front:local -t "rssf-front:$SHORT" .
+          docker save "rssf-front:$SHORT" | gzip > "$RUNNER_TEMP/rssf-front.tgz"
+          ls -lh "$RUNNER_TEMP/rssf-front.tgz"
+
+      - name: envia fontes e imagem ao srv1
+        run: |
+          SSH="ssh -i $RUNNER_TEMP/k -o StrictHostKeyChecking=no -o ConnectTimeout=10"
+          rsync -az --delete \
+            -e "$SSH" \
+            --exclude .git --exclude node_modules --exclude dist \
+            ./ deployer@10.88.0.2:/opt/uemaia/src/thermoasfalto/
+          scp -i "$RUNNER_TEMP/k" -o StrictHostKeyChecking=no \
+            "$RUNNER_TEMP/rssf-front.tgz" "deployer@10.88.0.2:/tmp/rssf-front-$SHORT.tgz"
+
+      - name: sobe o front no srv1
+        env:
+          SHORT: ${{ env.SHORT }}
+        run: |
+          ssh -i "$RUNNER_TEMP/k" -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
+            deployer@10.88.0.2 bash -s -- "$SHORT" <<'EOS'
+          set -euo pipefail
+          SHORT=$1
+          gunzip -c "/tmp/rssf-front-$SHORT.tgz" | docker load
+          docker tag "rssf-front:$SHORT" rssf-front:local
+          rm -f "/tmp/rssf-front-$SHORT.tgz"
+          cd /opt/uemaia/src/thermoasfalto
+          docker compose -f deploy/srv1/compose.yml up -d
+          docker compose -f deploy/srv1/compose.yml ps
+          EOS
+
+      - name: smoke do front (container)
+        run: |
+          ssh -i "$RUNNER_TEMP/k" -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
+            deployer@10.88.0.2 '
+            for i in $(seq 1 12); do
+              if docker exec rssf-front wget -qO- http://127.0.0.1:8080/ >/dev/null 2>&1; then
+                echo "front UP"; exit 0
+              fi
+              echo "tentativa $i/12: aguardando ..."; sleep 5
+            done
+            echo "ERRO: rssf-front nao respondeu"
+            docker logs rssf-front --tail 30
+            exit 1
+          '
+
+      - name: limpa chave
+        if: always()
+        run: rm -f "$RUNNER_TEMP/k"
