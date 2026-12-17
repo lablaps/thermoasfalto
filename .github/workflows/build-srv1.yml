@@ -1,8 +1,7 @@
 name: build srv1 (front RSSF)
 
 # Build e deploy do front estático no srv1: o job roda no runner self-hosted
-# do srv2 (grupo devops-only), buida a imagem lá, envia ao srv1 pela
-# WireGuard e sobe o compose. Nada de build no host srv1.
+# do srv2 (grupo devops-only), buida a imagem la, envia ao srv1 por SSH e sobe o compose. Nada de build no host srv1.
 # O DNS (rssf.lapslab.com.br) continua na Vercel ate o cutover do runbook
 # docs/runbooks/LAPS-SRV1.md no repo devops. A API nao muda (rssf-api).
 
@@ -30,7 +29,7 @@ concurrency:
 
 jobs:
   build-deploy:
-    runs-on: [self-hosted, infra]
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -57,16 +56,16 @@ jobs:
           rsync -az --delete \
             -e "$SSH" \
             --exclude .git --exclude node_modules --exclude dist \
-            ./ deployer@10.88.0.2:/opt/uemaia/src/thermoasfalto/
+            ./ deployer@200.141.28.79:/opt/uemaia/src/thermoasfalto/
           scp -i "$RUNNER_TEMP/k" -o StrictHostKeyChecking=no \
-            "$RUNNER_TEMP/rssf-front.tgz" "deployer@10.88.0.2:/tmp/rssf-front-$SHORT.tgz"
+            "$RUNNER_TEMP/rssf-front.tgz" "deployer@200.141.28.79:/tmp/rssf-front-$SHORT.tgz"
 
       - name: sobe o front no srv1
         env:
           SHORT: ${{ env.SHORT }}
         run: |
           ssh -i "$RUNNER_TEMP/k" -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
-            deployer@10.88.0.2 bash -s -- "$SHORT" <<'EOS'
+            deployer@200.141.28.79 bash -s -- "$SHORT" <<'EOS'
           set -euo pipefail
           SHORT=$1
           gunzip -c "/tmp/rssf-front-$SHORT.tgz" | docker load
@@ -80,7 +79,7 @@ jobs:
       - name: smoke do front (container)
         run: |
           ssh -i "$RUNNER_TEMP/k" -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
-            deployer@10.88.0.2 '
+            deployer@200.141.28.79 '
             for i in $(seq 1 12); do
               if docker exec rssf-front wget -qO- http://127.0.0.1:8080/ >/dev/null 2>&1; then
                 echo "front UP"; exit 0
